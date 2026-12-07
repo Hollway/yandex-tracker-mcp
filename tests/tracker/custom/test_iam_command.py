@@ -1,5 +1,7 @@
 import asyncio
+import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +12,8 @@ from mcp_tracker.tracker.custom.client import (
     IAMTokenInfo,
     TrackerClient,
 )
+
+ENV_PREFIXES = ("TRACKER_", "OAUTH_", "MCP_", "TRANSPORT", "TOOLS_CACHE_")
 
 
 def python_command(code: str) -> list[str]:
@@ -203,21 +207,16 @@ class TestTrackerClientWithCommand:
 
 class TestSettingsIAMTokenCommand:
     @pytest.fixture(autouse=True)
-    def clean_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        for name in (
-            "TRACKER_TOKEN",
-            "TRACKER_IAM_TOKEN",
-            "TRACKER_IAM_TOKEN_COMMAND",
-            "TRACKER_SA_KEY_ID",
-            "TRACKER_SA_SERVICE_ACCOUNT_ID",
-            "TRACKER_SA_PRIVATE_KEY",
-            "OAUTH_ENABLED",
-        ):
-            monkeypatch.delenv(name, raising=False)
+    def clean_environment(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """Keep the developer's own environment and `.env` out of these tests."""
+        monkeypatch.chdir(tmp_path)
+        for name in [name for name in os.environ if name.startswith(ENV_PREFIXES)]:
+            monkeypatch.delenv(name)
 
     def test_command_alone_is_enough_authentication(self) -> None:
         settings = Settings(
-            _env_file=None,  # type: ignore[call-arg]
             tracker_iam_token_command=r"C:\Tools\yc\yc.exe iam create-token",
         )
 
@@ -229,12 +228,11 @@ class TestSettingsIAMTokenCommand:
 
     def test_quoted_path_with_spaces(self) -> None:
         settings = Settings(
-            _env_file=None,  # type: ignore[call-arg]
-            tracker_iam_token_command='"C:\\Program Files\\yc\\yc.exe" iam create-token',
+            tracker_iam_token_command=r'"C:\Program Files\yc\yc.exe" iam create-token',
         )
 
         assert settings.iam_token_command_args == [
-            "C:\\Program Files\\yc\\yc.exe",
+            r"C:\Program Files\yc\yc.exe",
             "iam",
             "create-token",
         ]
@@ -242,25 +240,19 @@ class TestSettingsIAMTokenCommand:
     def test_read_from_environment(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("TRACKER_IAM_TOKEN_COMMAND", "yc iam create-token")
 
-        settings = Settings(_env_file=None)  # type: ignore[call-arg]
+        settings = Settings()
 
         assert settings.iam_token_command_args == ["yc", "iam", "create-token"]
 
     def test_no_authentication_at_all_is_refused(self) -> None:
         with pytest.raises(ValueError, match="tracker_iam_token_command"):
-            Settings(_env_file=None)  # type: ignore[call-arg]
+            Settings()
 
     def test_blank_command_is_not_authentication(self) -> None:
         with pytest.raises(ValueError):
-            Settings(
-                _env_file=None,  # type: ignore[call-arg]
-                tracker_iam_token_command="   ",
-            )
+            Settings(tracker_iam_token_command="   ")
 
     def test_unset_command_gives_no_args(self) -> None:
-        settings = Settings(
-            _env_file=None,  # type: ignore[call-arg]
-            tracker_token="oauth",
-        )
+        settings = Settings(tracker_token="oauth")
 
         assert settings.iam_token_command_args is None
