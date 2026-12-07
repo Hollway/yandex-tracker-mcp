@@ -1250,7 +1250,7 @@ if not defined T exit /b 1
 echo {"Authorization":"Bearer %T%"}
 ```
 
-Claude Code runs the helper on every connection (10 s limit; `yc` takes about 2 s) and again after a 401 or 403. Yandex ID users can send their OAuth token the same way.
+Claude Code runs the helper on every connection (10 s limit; `yc` takes about 2 s, more on a busy machine, so a helper that reuses the token for up to an hour is safer) and again after an HTTP 401 or 403. The server answers 401 - not a failed tool call - both to a request without a token and to a token Tracker rejects, such as an IAM token past its 12 hours: it asks Tracker (`GET /v3/myself`) about each token at most every 5 minutes, and lets the request through when Tracker cannot be reached. A 401 at connection time is not retried: the server shows as failed until it is reconnected (`/mcp` in Claude Code or a new session). Yandex ID users can send their OAuth token the same way.
 
 ### Important Notes
 

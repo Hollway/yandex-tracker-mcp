@@ -6,12 +6,14 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 import yarl
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions
 from mcp.server.mcpserver import MCPServer
+from pydantic import AnyHttpUrl
 
 from mcp_tracker.mcp.context import AppContext
 from mcp_tracker.mcp.oauth.provider import YandexOAuthAuthorizationServerProvider
 from mcp_tracker.mcp.oauth.store import OAuthStore
 from mcp_tracker.mcp.oauth.stores.memory import InMemoryOAuthStore
 from mcp_tracker.mcp.params import make_instructions
+from mcp_tracker.mcp.passthrough import TrackerTokenVerifier
 from mcp_tracker.mcp.resources import register_resources
 from mcp_tracker.mcp.tools import register_all_tools
 from mcp_tracker.settings import Settings
@@ -230,6 +232,26 @@ def create_mcp_server(
             ),
         )
 
+    token_verifier: TrackerTokenVerifier | None = None
+    if settings.tracker_auth_passthrough:
+        # Settings refuse OAUTH_ENABLED with passthrough, so `auth_settings` is
+        # still None here. Resource-server-only auth: the SDK answers HTTP 401
+        # for a missing or rejected token, the one status a client refreshes
+        # its token on. No authorization server is advertised (no
+        # `resource_server_url`), so a client keeps sending its own token
+        # instead of starting an OAuth flow; `issuer_url` is required by
+        # `AuthSettings` but unused without one.
+        token_verifier = TrackerTokenVerifier(
+            base_url=settings.tracker_api_base_url,
+            org_id=settings.tracker_org_id,
+            cloud_org_id=settings.tracker_cloud_org_id,
+            token_type=settings.oauth_token_type,
+        )
+        auth_settings = AuthSettings(
+            issuer_url=AnyHttpUrl(settings.tracker_api_base_url),
+            resource_server_url=None,
+        )
+
     # Transport options (host, port, stateless_http, json_response) are passed
     # to `run()` by `mcp_tracker.__main__`, not to the constructor.
     server: MCPServer[AppContext] = MCPServer(
@@ -238,6 +260,7 @@ def create_mcp_server(
         version=_package_version(),
         lifespan=lifespan,
         auth_server_provider=auth_server_provider,
+        token_verifier=token_verifier,
         auth=auth_settings,
     )
 
