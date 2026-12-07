@@ -60,6 +60,7 @@ The following sections show how to configure the MCP server for different AI cli
   - `TRACKER_TOKEN` - Your Yandex Tracker OAuth token
   - `TRACKER_IAM_TOKEN` - Your IAM token
   - `TRACKER_SA_KEY_ID`, `TRACKER_SA_SERVICE_ACCOUNT_ID`, `TRACKER_SA_PRIVATE_KEY` - Service account credentials
+  - `TRACKER_IAM_TOKEN_COMMAND` - A command that prints an IAM token, e.g. `yc iam create-token` (for user pool and federated accounts)
 - Organization - exactly one of the following:
   - `TRACKER_CLOUD_ORG_ID` - Your Yandex Cloud organization ID
   - `TRACKER_ORG_ID` - Your Yandex 360 organization ID
@@ -1131,10 +1132,16 @@ Yandex Tracker MCP Server supports multiple authentication methods with a clear 
    - Suitable for automated systems and CI/CD pipelines
    - Required env var: `TRACKER_IAM_TOKEN` (your IAM token)
 
-5. **Dynamic IAM Token** (lowest priority)
+5. **Dynamic IAM Token**
    - Automatically retrieved using service account credentials
    - Token is fetched and refreshed automatically
    - Required env vars: `TRACKER_SA_KEY_ID`, `TRACKER_SA_SERVICE_ACCOUNT_ID`, `TRACKER_SA_PRIVATE_KEY`
+
+6. **IAM Token from a Command** (lowest priority)
+   - For accounts Tracker refuses OAuth tokens - users of a Yandex Identity Hub user pool or a federation - when there is no service account
+   - The server runs the command at start and then hourly and uses the last line it prints; the command runs without a window, with an empty stdin and a 60 s timeout
+   - With the Yandex Cloud CLI: sign in once with `yc init --username=<login>` (run `yc init --dpop` before it for refresh without the browser), then set `TRACKER_IAM_TOKEN_COMMAND=yc iam create-token` (the full path to `yc` if it is not on `PATH`)
+   - When the CLI sign-in expires the server logs an error; run `yc init` again
 
 ### Authentication Scenarios
 

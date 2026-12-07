@@ -91,6 +91,7 @@ def make_tracker_lifespan(settings: Settings) -> Lifespan:
             token_type=settings.oauth_token_type,
             iam_token=settings.tracker_iam_token,
             service_account=service_account_settings,
+            iam_token_command=settings.iam_token_command_args,
             cloud_org_id=settings.tracker_cloud_org_id,
             org_id=settings.tracker_org_id,
             timeout=settings.tracker_api_timeout,

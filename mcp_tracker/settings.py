@@ -1,3 +1,4 @@
+import shlex
 import tempfile
 from collections.abc import Iterable
 from pathlib import Path
@@ -75,6 +76,12 @@ class Settings(BaseSettings):
     tracker_sa_service_account_id: str | None = None
     tracker_sa_private_key: str | None = None
 
+    # A command that prints an IAM token, run at start and then hourly - e.g.
+    # `C:\Tools\yc\yc.exe iam create-token`. For users of an Identity Hub user
+    # pool or a federation, whom Tracker refuses OAuth tokens. Split like a
+    # command line; quote a path with spaces. See `iam_token_command_args`.
+    tracker_iam_token_command: str | None = None
+
     redis_endpoint: str = "localhost"
     redis_port: int = 6379
     redis_db: int = 0
@@ -111,10 +118,14 @@ class Settings(BaseSettings):
                 raise ValueError("server_url must be set when oauth_enabled is True")
 
         else:
-            if not self.tracker_token and not self.tracker_iam_token:
+            if (
+                not self.tracker_token
+                and not self.tracker_iam_token
+                and not self.iam_token_command_args
+            ):
                 if self.tracker_sa_key_id is None:
                     raise ValueError(
-                        "tracker_token or tracker_iam_token or tracker_sa_* must be set when oauth_enabled is False"
+                        "tracker_token or tracker_iam_token or tracker_iam_token_command or tracker_sa_* must be set when oauth_enabled is False"
                     )
                 else:
                     if (
@@ -163,6 +174,24 @@ class Settings(BaseSettings):
             )
 
         return self
+
+    @property
+    def iam_token_command_args(self) -> list[str] | None:
+        """`TRACKER_IAM_TOKEN_COMMAND` split into the program and its arguments.
+
+        Split the Windows way (`posix=False`), so a backslash in a path stays a
+        backslash; the quotes around a quoted part are then dropped by hand,
+        since that mode keeps them.
+        """
+        if not self.tracker_iam_token_command:
+            return None
+        args = [
+            part[1:-1]
+            if len(part) >= 2 and part[0] in "\"'" and part[-1] == part[0]
+            else part
+            for part in shlex.split(self.tracker_iam_token_command, posix=False)
+        ]
+        return args or None
 
     @property
     def attachments_dir(self) -> Path:

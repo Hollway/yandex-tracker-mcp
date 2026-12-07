@@ -511,6 +511,139 @@ class ServiceAccountStore:
         return IAMTokenInfo(token=iam_token.iam_token)
 
 
+class IAMTokenCommandError(RuntimeError):
+    """The command configured to print an IAM token failed or printed nothing."""
+
+
+class CommandIAMTokenStore:
+    """IAM tokens printed by an external command, e.g. `yc iam create-token`.
+
+    For accounts that cannot use an OAuth token with Tracker - users of a
+    Yandex Identity Hub user pool or of a federation - and that have no service
+    account: the Yandex Cloud CLI signs such a user in through the browser once
+    and then hands out IAM tokens (12 h each) on request, renewing them itself.
+    The store runs the command at start and then every `refresh_interval`, like
+    `ServiceAccountStore`, so a token never gets close to expiry.
+
+    The command runs without a console window and with an empty stdin, under a
+    timeout: once the CLI's own sign-in expires it may want the browser and an
+    Enter key, and the server must fail with a readable error rather than hang.
+    """
+
+    DEFAULT_REFRESH_INTERVAL: float = 3500.0
+    DEFAULT_RETRY_INTERVAL: float = 10.0
+    DEFAULT_TIMEOUT: float = 60.0
+
+    def __init__(
+        self,
+        command: Sequence[str],
+        *,
+        refresh_interval: float | None = None,
+        retry_interval: float | None = None,
+        timeout: float | None = None,
+    ):
+        if not command:
+            raise ValueError("IAM token command must not be empty")
+        self._command = list(command)
+        self._refresh_interval = refresh_interval or self.DEFAULT_REFRESH_INTERVAL
+        self._retry_interval = retry_interval or self.DEFAULT_RETRY_INTERVAL
+        self._timeout = timeout or self.DEFAULT_TIMEOUT
+        self._iam_token: IAMTokenInfo | None = None
+        self._lock = asyncio.Lock()
+        self._refresh_task: asyncio.Task[None] | None = None
+
+    async def prepare(self):
+        self._refresh_task = asyncio.create_task(self._refresher())
+
+    async def close(self):
+        try:
+            if self._refresh_task is not None:
+                self._refresh_task.cancel()
+                await self._refresh_task
+                self._refresh_task = None
+        except CancelledError:
+            return
+        except Exception as e:  # pragma: no cover
+            logger.error("error while closing CommandIAMTokenStore: %s", e)
+
+    async def get_iam_token(self, *, force_refresh: bool = False) -> str:
+        if force_refresh or self._iam_token is None:
+            async with self._lock:
+                if not force_refresh and self._iam_token is not None:
+                    return self._iam_token.token
+
+                self._iam_token = await self._fetch_iam_token()
+                logger.info("Successfully fetched new IAM token from command.")
+
+        return self._iam_token.token
+
+    async def _refresher(self):
+        while True:
+            try:
+                await self.get_iam_token(force_refresh=True)
+                interval = self._refresh_interval
+            except asyncio.CancelledError:  # pragma: no cover
+                return
+            except Exception as e:
+                logger.error("Error refreshing IAM token: %s", e)
+                interval = self._retry_interval
+
+            jitter = random.random() * min(interval * 0.1, 100)
+            await asyncio.sleep(interval + jitter)
+
+    async def _fetch_iam_token(self) -> IAMTokenInfo:
+        import subprocess
+
+        kwargs: dict[str, Any] = {}
+        if hasattr(subprocess, "CREATE_NO_WINDOW"):  # Windows only
+            kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *self._command,
+                stdin=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                **kwargs,
+            )
+        except OSError as e:
+            raise IAMTokenCommandError(
+                f"cannot start IAM token command {self._command[0]!r}: {e}"
+            ) from e
+
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(), timeout=self._timeout
+            )
+        except asyncio.TimeoutError as e:
+            process.kill()
+            await process.wait()
+            raise IAMTokenCommandError(
+                f"IAM token command timed out after {self._timeout:g} s; "
+                "its sign-in has probably expired - sign in again "
+                "(for the Yandex Cloud CLI: `yc init`)"
+            ) from e
+
+        if process.returncode != 0:
+            detail = stderr.decode(errors="replace").strip()[-500:]
+            raise IAMTokenCommandError(
+                f"IAM token command exited with code {process.returncode}: "
+                f"{detail or '(no output)'}; if its sign-in has expired, sign in "
+                "again (for the Yandex Cloud CLI: `yc init`)"
+            )
+
+        lines = [
+            line.strip()
+            for line in stdout.decode(errors="replace").splitlines()
+            if line.strip()
+        ]
+        if not lines:
+            raise IAMTokenCommandError("IAM token command printed no token")
+
+        # The token is the last line: a CLI may print notices before it.
+        return IAMTokenInfo(token=lines[-1])
+
+
 # `GET /v3/boards/_paginate` documents `perPage` as no more than 500.
 BOARDS_PAGE_MAX = 500
 
@@ -687,6 +820,7 @@ class TrackerClient(
         iam_token: str | None = None,
         token_type: Literal["Bearer", "OAuth"] | None = None,
         service_account: ServiceAccountSettings | None = None,
+        iam_token_command: Sequence[str] | None = None,
         org_id: str | None = None,
         cloud_org_id: str | None = None,
         base_url: str = "https://api.tracker.yandex.net",
@@ -699,6 +833,9 @@ class TrackerClient(
         self._static_iam_token = iam_token
         self._service_account_store: ServiceAccountStore | None = (
             ServiceAccountStore(service_account) if service_account else None
+        )
+        self._command_iam_store: CommandIAMTokenStore | None = (
+            CommandIAMTokenStore(iam_token_command) if iam_token_command else None
         )
         self._org_id = org_id
         self._cloud_org_id = cloud_org_id
@@ -714,14 +851,19 @@ class TrackerClient(
     async def prepare(self):
         if self._service_account_store:
             await self._service_account_store.prepare()
+        if self._command_iam_store:
+            await self._command_iam_store.prepare()
 
     async def close(self):
         if self._service_account_store:
             await self._service_account_store.close()
+        if self._command_iam_store:
+            await self._command_iam_store.close()
         await self._session.close()
 
     async def _build_headers(self, auth: YandexAuth | None = None) -> dict[str, str]:
-        # Priority: OAuth from auth > static OAuth > static IAM token > service account
+        # Priority: OAuth from auth > static OAuth > static IAM token >
+        # service account > IAM token command
         auth_header = None
 
         if auth and auth.token:
@@ -734,6 +876,9 @@ class TrackerClient(
             auth_header = f"Bearer {self._static_iam_token}"
         elif self._service_account_store is not None:
             iam_token = await self._service_account_store.get_iam_token()
+            auth_header = f"Bearer {iam_token}"
+        elif self._command_iam_store is not None:
+            iam_token = await self._command_iam_store.get_iam_token()
             auth_header = f"Bearer {iam_token}"
 
         if not auth_header:
