@@ -82,6 +82,15 @@ class Settings(BaseSettings):
     # command line; quote a path with spaces. See `iam_token_command_args`.
     tracker_iam_token_command: str | None = None
 
+    # HTTP transports only: the server holds no credentials of its own and
+    # calls Tracker with each request's `Authorization: Bearer <token>` - an
+    # IAM token (`yc iam create-token`, e.g. from a Claude Code
+    # `headersHelper`) or a Yandex OAuth token. A request without one fails
+    # rather than borrowing someone else's identity, so this excludes
+    # TRACKER_TOKEN / TRACKER_IAM_TOKEN / TRACKER_IAM_TOKEN_COMMAND /
+    # TRACKER_SA_* and OAUTH_ENABLED. See `validate_settings`.
+    tracker_auth_passthrough: bool = False
+
     redis_endpoint: str = "localhost"
     redis_port: int = 6379
     redis_db: int = 0
@@ -105,6 +114,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_settings(self):
+        if self.tracker_auth_passthrough:
+            self._validate_passthrough()
+            return self
+
         if self.oauth_enabled:
             if not self.oauth_client_id or not self.oauth_client_secret:
                 raise ValueError(
@@ -137,6 +150,39 @@ class Settings(BaseSettings):
                         )
 
         return self
+
+    def _validate_passthrough(self) -> None:
+        """Refuse what would let a passthrough server act as someone else.
+
+        The point of the mode is that every Tracker call carries the caller's
+        own token. Server-wide credentials would be used for a request that
+        sent none - every such caller would then act as that one account - and
+        MCP OAuth would supply tokens of its own; over stdio there are no
+        request headers at all.
+        """
+        if self.transport == "stdio":
+            raise ValueError(
+                "TRACKER_AUTH_PASSTHROUGH=true needs an HTTP transport "
+                "(TRANSPORT=streamable-http or sse): over stdio there are no "
+                "request headers to take the token from"
+            )
+        if self.oauth_enabled:
+            raise ValueError(
+                "TRACKER_AUTH_PASSTHROUGH and OAUTH_ENABLED are alternatives: "
+                "set only one of them"
+            )
+        own = {
+            "TRACKER_TOKEN": self.tracker_token,
+            "TRACKER_IAM_TOKEN": self.tracker_iam_token,
+            "TRACKER_IAM_TOKEN_COMMAND": self.iam_token_command_args,
+            "TRACKER_SA_KEY_ID": self.tracker_sa_key_id,
+        }
+        set_names = [name for name, value in own.items() if value]
+        if set_names:
+            raise ValueError(
+                f"TRACKER_AUTH_PASSTHROUGH=true excludes {', '.join(set_names)}: "
+                "a request without its own token would act as that account"
+            )
 
     @model_validator(mode="after")
     def refuse_local_files_on_remote_transports(self):

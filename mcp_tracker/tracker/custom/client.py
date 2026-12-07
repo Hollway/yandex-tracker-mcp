@@ -511,6 +511,18 @@ class ServiceAccountStore:
         return IAMTokenInfo(token=iam_token.iam_token)
 
 
+def default_token_type(token: str) -> Literal["Bearer", "OAuth"]:
+    """The `Authorization` scheme for a token when none is configured.
+
+    IAM tokens - `yc iam create-token`, a service account's, the ones Identity
+    Hub hands out - start with `t1.` and Tracker takes them only as `Bearer`;
+    every other token is a Yandex OAuth token, sent as `OAuth`. This lets one
+    server forward the tokens of Yandex ID users and of user pool or federated
+    users alike, which a single `OAUTH_TOKEN_TYPE` could not.
+    """
+    return "Bearer" if token.startswith("t1.") else "OAuth"
+
+
 class IAMTokenCommandError(RuntimeError):
     """The command configured to print an IAM token failed or printed nothing."""
 
@@ -867,10 +879,10 @@ class TrackerClient(
         auth_header = None
 
         if auth and auth.token:
-            token_type = self._token_type or "OAuth"
+            token_type = self._token_type or default_token_type(auth.token)
             auth_header = f"{token_type} {auth.token}"
         elif self._token:
-            token_type = self._token_type or "OAuth"
+            token_type = self._token_type or default_token_type(self._token)
             auth_header = f"{token_type} {self._token}"
         elif self._static_iam_token:
             auth_header = f"Bearer {self._static_iam_token}"

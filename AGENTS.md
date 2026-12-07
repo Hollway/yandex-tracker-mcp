@@ -246,6 +246,7 @@ Authentication (one required):
 - `TRACKER_IAM_TOKEN`: Static IAM token
 - `TRACKER_SA_*`: Service account credentials for dynamic IAM tokens
 - `TRACKER_IAM_TOKEN_COMMAND`: A command printing an IAM token (`yc iam create-token`), run at start and hourly - for user pool and federated accounts
+- `TRACKER_AUTH_PASSTHROUGH=true` (HTTP only): no server credentials at all; each request's own `Authorization: Bearer` token is forwarded (`t1.` = IAM → `Bearer`, else `OAuth`), a request without one fails
 
 Organization (one required):
 - `TRACKER_CLOUD_ORG_ID`: For Yandex Cloud

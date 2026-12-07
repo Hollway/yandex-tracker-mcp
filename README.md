@@ -1121,6 +1121,8 @@ Yandex Tracker MCP Server supports multiple authentication methods with a clear 
    - When MCP OAuth middleware does not provide a token, the server can read a Yandex OAuth token from the incoming `Authorization: Bearer <token>` header
    - Useful behind a trusted reverse proxy or gateway that authenticates users, resolves their stored Yandex OAuth token, and injects it per request
    - The token from MCP OAuth still has priority when OAuth mode is enabled and active
+   - A token starting with `t1.` (an IAM token) is sent to Tracker as `Bearer`, any other as `OAuth`, unless `OAUTH_TOKEN_TYPE` is set
+   - `TRACKER_AUTH_PASSTHROUGH=true` makes this the only method: the server starts with no credentials of its own and a request without a token fails (see Scenario 7)
 
 3. **Static OAuth Token**
    - Traditional OAuth token provided via environment variable
@@ -1216,6 +1218,39 @@ TRACKER_CLOUD_ORG_ID=your_cloud_org_id  # or TRACKER_ORG_ID
 ```
 
 This configuration enables authentication through [Yandex Cloud OIDC applications](https://yandex.cloud/ru/docs/organization/operations/applications/oidc-create), which is required for [federated accounts](https://yandex.cloud/ru/docs/organization/operations/manage-federations) in Yandex Cloud. Federated users authenticate through their organization's identity provider (IdP) and use this OAuth flow to access Yandex Tracker APIs.
+
+#### Scenario 7: Shared HTTP Server with Each User's Own Token
+```env
+TRANSPORT=streamable-http
+TRACKER_AUTH_PASSTHROUGH=true   # no TRACKER_TOKEN / TRACKER_IAM_TOKEN* / TRACKER_SA_*, no OAUTH_ENABLED
+TRACKER_ORG_ID=your_org_id      # or TRACKER_CLOUD_ORG_ID
+```
+
+Every request must carry `Authorization: Bearer <token>`; the server calls Tracker with it and holds no identity of its own, so a request without a token gets 401. Serve it over HTTPS. This suits user pool and federated users without an Identity Hub OIDC application (which counts as an external app with per-user pricing): each user signs in once with the Yandex Cloud CLI on their own machine (`yc init --username=<login>`), and Claude Code adds a fresh IAM token to every connection with a `headersHelper`:
+
+```json
+{
+  "mcpServers": {
+    "yandex-tracker": {
+      "type": "http",
+      "url": "https://your-server.com/mcp",
+      "headersHelper": "C:/Tools/yc/tracker-mcp-headers.cmd"
+    }
+  }
+}
+```
+
+where the helper prints `{"Authorization":"Bearer <token>"}`, for example on Windows:
+
+```bat
+@echo off
+set "T="
+for /f "usebackq delims=" %%t in (`"C:\Tools\yc\yc.exe" iam create-token 2^>nul`) do set "T=%%t"
+if not defined T exit /b 1
+echo {"Authorization":"Bearer %T%"}
+```
+
+Claude Code runs the helper on every connection (10 s limit; `yc` takes about 2 s) and again after a 401 or 403. Yandex ID users can send their OAuth token the same way.
 
 ### Important Notes
 
